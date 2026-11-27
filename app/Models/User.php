@@ -21,6 +21,8 @@ class User extends Authenticatable
         'email',
         'brand',
         'location_name',
+        'puesto',
+        'area',
         'password',
         'remember_token',
         'estado',
