@@ -30,7 +30,10 @@ class VisitReportController extends Controller
         $query = VisitReport::with([
             'user:id,name,email',
             'clientVisit:id,visit_report_id,razon_social',
-            'distributorVisit:id,visit_report_id,distribuidor,plaza,grupo',
+            'distributorVisit' => function ($q) {
+                $q->select('id', 'visit_report_id', 'distribuidor', 'plaza', 'grupo')
+                    ->withCount('leads');
+            },
             'segment:id,name',
         ])->select(
             'id',
@@ -47,63 +50,39 @@ class VisitReportController extends Controller
             'created_at',
         );
 
-        // Super Administrador / Administrador
-        if (in_array($user->role_id, [1, 2, 4])) {
+        // Super Administrador / Administrador / Consultor
+        if (!in_array($user->role_id, [1, 2, 4])) {
+            $subordinateIds = User::where('manager_id', $user->id)->pluck('id');
 
-            return response()->json(
-                $query
-                    ->activos()
-                    ->orderBy('id', 'desc')
-                    ->get(),
-                200
-            );
+            if ($subordinateIds->isNotEmpty()) {
+                // El usuario tiene subordinados → es Manager
+                $userIds = $subordinateIds->push($user->id)->unique();
+                $query->whereIn('user_id', $userIds);
+            } elseif (!is_null($user->manager_id)) {
+                // El usuario pertenece a un Manager
+                $query->whereIn('user_id', [$user->id, $user->manager_id]);
+            } else {
+                // Usuario sin subordinados y sin Manager
+                $query->where('user_id', $user->id);
+            }
         }
 
-        // El usuario tiene subordinados → es Manager
-        $subordinateIds = User::where('manager_id', $user->id)
-            ->pluck('id');
+        $visits = $query
+            ->activos()
+            ->orderBy('id', 'desc')
+            ->get();
 
-        if ($subordinateIds->isNotEmpty()) {
+        $visits->each(function ($visit) {
+            if ($visit->visit_type === 'cliente_directo') {
+                $visit->clientes_visitados = 1;
+            } elseif ($visit->visit_type === 'distribuidor') {
+                $visit->clientes_visitados = (int) ($visit->distributorVisit?->leads_count ?? 0);
+            } else {
+                $visit->clientes_visitados = 0;
+            }
+        });
 
-            $userIds = $subordinateIds
-                ->push($user->id)
-                ->unique();
-
-            return response()->json(
-                $query
-                    ->whereIn('user_id', $userIds)
-                    ->activos()
-                    ->orderBy('id', 'desc')
-                    ->get(),
-                200
-            );
-        }
-
-        // El usuario pertenece a un Manager
-        if (!is_null($user->manager_id)) {
-
-            return response()->json(
-                $query
-                    ->whereIn('user_id', [
-                        $user->id,
-                        $user->manager_id,
-                    ])
-                    ->activos()
-                    ->orderBy('id', 'desc')
-                    ->get(),
-                200
-            );
-        }
-
-        // Usuario sin subordinados y sin Manager
-        return response()->json(
-            $query
-                ->where('user_id', $user->id)
-                ->activos()
-                ->orderBy('id', 'desc')
-                ->get(),
-            200
-        );
+        return response()->json($visits, 200);
     }
 
     public function show($id)
